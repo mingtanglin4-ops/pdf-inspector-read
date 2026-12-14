@@ -9,6 +9,14 @@ All three are reproducible with one script and one generated PDF. Versions and
 caveats are at the bottom; every parser is called at its default settings,
 because that is how almost everyone calls it.
 
+These tables are historical observations, not fresh measurements. The probe now
+prints Poppler stderr and reports nonzero exits as `ERROR`, instead of treating
+failed extraction as missing content. Warnings are no longer globally suppressed.
+The benchmark separately records messages and explicit behaviour disclosure:
+cache misses, backend banners and unrelated warnings do not demonstrate that
+hidden text was disclosed. Its conservative English matching rules leave unknown
+wording for review; see `benchmark-design.md` for the current contract.
+
 ---
 
 ## 1. Silent escalation: a text extraction that is secretly OCR

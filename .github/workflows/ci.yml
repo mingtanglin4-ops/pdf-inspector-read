@@ -37,9 +37,20 @@ jobs:
       # Deliberately NOT installed on macOS or Windows: poppler is absent on a
       # default install there, and the suite must prove the skill degrades
       # honestly rather than blaming poppler for being missing.
-      - name: Install poppler (Linux only)
+      - name: Install Poppler and CJK mappings (Linux only)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils poppler-data
+
+      - name: Require working Chinese CID recovery (canonical Linux Python)
+        if: runner.os == 'Linux' && matrix.python == '3.12'
+        env:
+          PDFREAD_REQUIRE_POPPLER: "1"
+        run: |
+          pdftotext -v
+          python -c "import pdf_inspector, reportlab, pypdfium2"
+          python -m pytest tests/test_reliability_integration.py::test_real_cid_chinese_is_recovered -ra
 
       - name: Run tests
         run: python -m pytest

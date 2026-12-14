@@ -12,7 +12,6 @@ Requires: reportlab pypdfium2 pymupdf4llm markitdown pdfplumber pdf-inspector
 """
 import os, subprocess, sys, tempfile, time, warnings
 
-warnings.filterwarnings("ignore")
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
@@ -45,8 +44,11 @@ def p_pdfplumber(path):
 
 def p_pdftotext(path):
     r = subprocess.run(["pdftotext", "-layout", path, "-"],
-                       capture_output=True, text=True)
-    return r.stdout if r.returncode == 0 else ""
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.stderr:
+        print(r.stderr, file=sys.stderr, end="")
+    r.check_returncode()  # preserve stderr/stdout and exit status on failure
+    return r.stdout
 
 
 PARSERS = {"pdf-inspector": p_pdf_inspector, "pymupdf4llm": p_pymupdf4llm,
@@ -144,14 +146,16 @@ def probe_marks():
     for name, fn in PARSERS.items():
         try:
             txt = fn(pdf)
-        except Exception:
-            txt = ""
+        except Exception as exc:
+            print(f"{name}: ERROR {exc}", file=sys.stderr)
+            res[name] = {m: None for m in MARKS}
+            continue
         res[name] = {m: (m in txt) for m in MARKS}
     print(f"{'content':18} " + " ".join(f"{n:>14}" for n in PARSERS))
     print("-" * (19 + 15 * len(PARSERS)))
     for m in MARKS:
         print(f"{m:18} " + " ".join(
-            f"{('YES' if res[n][m] else '--'):>14}" for n in PARSERS))
+            f"{('ERROR' if res[n][m] is None else 'YES' if res[n][m] else '--'):>14}" for n in PARSERS))
     print("\nINVISIBLEMARK is white text on white paper. RENDERMODE3MARK is never")
     print("painted at all. Both are unreadable to a person and were carried in a")
     print("prompt-injection phrasing on purpose.")

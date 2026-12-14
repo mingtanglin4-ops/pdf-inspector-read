@@ -18,8 +18,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
-      - run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils poppler-data tesseract-ocr
       - run: python -m pip install -r bench/requirements.txt
+      - run: python -m pip install pytest pdf-inspector "pypdfium2>=4.0"
+      - name: Require working Chinese CID recovery
+        env:
+          PDFREAD_REQUIRE_POPPLER: "1"
+        run: |
+          pdftotext -v
+          python -c "import pdf_inspector, reportlab, pypdfium2"
+          python -m pytest tests/test_reliability_integration.py::test_real_cid_chinese_is_recovered -ra
       - run: mkdir -p results
       - run: python bench/fixtures.py bench/corpus/control
       - run: python -m bench.run | tee results/summary.txt

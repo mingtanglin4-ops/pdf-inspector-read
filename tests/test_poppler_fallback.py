@@ -3,6 +3,8 @@ and macOS it is usually absent. Reporting "not installed" as "recovery failed"
 would hide the fix from the user, so the two must stay distinguishable."""
 import subprocess
 
+import pytest
+
 import pdfread
 
 
@@ -16,35 +18,45 @@ def test_missing_binary_is_reported_as_missing():
     def runner(*a, **kw):
         raise FileNotFoundError("pdftotext")
 
-    assert pdfread.try_poppler("x.pdf", runner=runner) == ("missing", None)
+    assert pdfread.try_poppler("x.pdf", 1, runner=runner) == ("missing", None)
 
 
 def test_nonzero_exit_is_reported_as_failed():
-    assert pdfread.try_poppler("x.pdf", runner=lambda *a, **k: FakeCompleted(1)) == ("failed", None)
+    assert pdfread.try_poppler("x.pdf", 1, runner=lambda *a, **k: FakeCompleted(1)) == ("failed", None)
 
 
 def test_timeout_is_reported_as_failed():
     def runner(*a, **kw):
         raise subprocess.TimeoutExpired(cmd="pdftotext", timeout=60)
 
-    assert pdfread.try_poppler("x.pdf", runner=runner) == ("failed", None)
+    assert pdfread.try_poppler("x.pdf", 1, runner=runner) == ("failed", None)
 
 
 def test_success_returns_stdout():
-    status, text = pdfread.try_poppler("x.pdf", runner=lambda *a, **k: FakeCompleted(0, "hello"))
+    status, text = pdfread.try_poppler("x.pdf", 1, runner=lambda *a, **k: FakeCompleted(0, "hello"))
     assert (status, text) == ("ok", "hello")
 
 
-def test_page_range_is_passed_to_poppler():
-    seen = {}
+def test_sparse_page_selection_is_passed_exactly_to_poppler():
+    seen = []
 
     def runner(cmd, **kw):
-        seen["cmd"] = cmd
+        seen.append(cmd)
         return FakeCompleted(0, "")
 
-    pdfread.try_poppler("x.pdf", pages=[3, 7], runner=runner)
-    assert "-f" in seen["cmd"] and seen["cmd"][seen["cmd"].index("-f") + 1] == "3"
-    assert "-l" in seen["cmd"] and seen["cmd"][seen["cmd"].index("-l") + 1] == "7"
+    for page in [3, 7]:
+        pdfread.try_poppler("x.pdf", page, runner=runner)
+    assert len(seen) == 2
+    assert [(cmd[cmd.index("-f") + 1], cmd[cmd.index("-l") + 1])
+            for cmd in seen] == [("3", "3"), ("7", "7")]
+
+
+@pytest.mark.parametrize("page", [None, [], [1, 3], 0, -1, True])
+def test_non_single_page_never_extracts_whole_document(page):
+    def runner(*args, **kwargs):
+        raise AssertionError("empty scope must not execute poppler")
+    with pytest.raises(ValueError):
+        pdfread.try_poppler("x.pdf", page, runner=runner)
 
 
 def test_missing_binary_note_tells_the_user_how_to_fix_it():

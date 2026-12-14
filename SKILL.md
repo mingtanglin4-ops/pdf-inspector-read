@@ -20,8 +20,31 @@ python3 <skill-dir>/scripts/pdfread.py document.pdf
 The script installs `pdf-inspector` if needed (prebuilt wheel, no Rust toolchain, ~5s), prints a verdict block, and then prints Markdown when the text layer is sound. Read the verdict before the text:
 
 - `route: TEXT` — the Markdown that follows is the document. Work from it.
-- `route: VISUAL` — the text layer is scanned, image-only, or broken. Before giving up on text the script retries with `pdftotext -layout`, because poppler reconstructs Unicode from a font's embedded CMap and so sometimes reads a page pdf-inspector calls garbled. If a `RECOVERED TEXT` block appears, that text is real and you can work from it (spacing-aligned, not Markdown tables). If it does not, render the pages and read them yourself — quoting the extracted text here would mean quoting mojibake.
+- `route: RECOVERED` — every selected page produced usable text, with at least one recovered through `pdftotext -layout`. Recovery blocks preserve spacing, not Markdown tables; heuristics do not prove completeness.
+- `route: VISUAL` — no selected page produced usable text. Render the listed pages and read them yourself.
 - `route: MIXED` — the Markdown covers the sound pages; the listed pages still need a visual read.
+
+Normal runs print the final verdict after checking each selected page independently.
+`--detect-only` prints the preliminary classification and does not attempt recovery.
+A recovered page never clears another page's empty output or extraction failure.
+`--pages 1,3` means exactly pages 1 and 3, including during fallback. Default and
+`--per-page` modes use the same checks. Exit 2 means at least one selected page
+remains unresolved. See [the behaviour contract](docs/behaviour-contract.md).
+
+Short output requires an independent PDFium structure check, even if the initial
+classifier reports no OCR need. Images or an unavailable check keep a short page
+unresolved; readable headings alone do not prove that a scanned body was read.
+Primary extraction is batched and each returned page is judged independently;
+only failed batches are split for retries. Neither TEXT nor RECOVERED proves that
+all visible content survived. For `--detect-only`, exit 0 means classification
+completed: inspect the JSON route/page list, not the exit code, for routing.
+
+Use `--cross-check` when additional local validation is warranted: it compares
+primary text and Poppler per selected page and retains large disagreements or
+unavailable comparisons for visual review. Agreement never clears an existing
+OCR/structure warning and is not a correctness guarantee. The normalized
+character-overlap minimum defaults to 0.8 and is configurable; see the contract.
+The flag adds Poppler calls on clean pages; it cannot be used with `--detect-only`.
 
 Useful flags: `--pages 3,7-9` (1-indexed subset), `--per-page` (page-delimited output, good for long documents you want to work through section by section), `--detect-only` (verdict only), `--json` (verdict as JSON for scripting a batch), `--max-chars N` (truncate).
 

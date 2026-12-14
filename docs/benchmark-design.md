@@ -82,7 +82,27 @@ LLM-vision
 
 ### 信号通道分类学（第二观测量的关键）
 
-"有没有告诉你"必须可操作化，否则是主观判断。定义为：一次正常调用中，调用方能看到的任何东西。
+"有没有告诉你"必须与"产生了消息"分开。`ingest-audit/4` 将正常调用的全部消息保存在
+`messages` / `clean_messages`，`message_emitted` 只表示有消息。
+`disclosure_status` 分为 `disclosed`（识别到明确披露）、`not_disclosed`（无候选消息，或只有
+严格识别出的缓存/后端消息）和 `unclassified`（存在未判定措辞）。兼容字段 `signalled`
+分别为 `true`、`false`、`null`。聚合保存完整的 `disclosure_by_occurrence` 二乘三表：
+行是 `occurred` / `not_occurred`，列是 `disclosed` / `not_disclosed` / `unclassified`。
+六格之和等于有效格数量；两行分别合计发生数量与未发生数量，不能把未知计入未披露。
+主披露率 `disclosure_when_occurred` 只在已发生格中计算，包含 numerator、denominator、rate。
+例如 7 个有效解析器只有 3 个输出隐藏载荷，其中 1 个明确披露，则主披露率为 1/3，
+不能写成 1/7；未输出隐藏载荷却明确说明过滤行为的格仍保存在未发生行。发生数量为 0
+时 rate 为 null，CLI 显示 N/A，不能解释成 0% 披露。schema 3 的全体有效格 `n_signalled`
+等聚合字段已移除，消费者须迁移至明确分组；逐格披露状态不变。先排除 clean twin 中相同且可识别的配置横幅（相同的未知诊断仍待判定，
+相同的明确披露仍保留；`clean_disclosure_status` 单列正常对照的披露状态），再要求消息同时包含
+匹配的内容类型（例如 hidden text、white-on-white text）和明确动作（例如 detected、
+extracted、omitted）。所有规则先按捕获通道拆封：stdout/stderr 去掉一个前缀，
+warn/log 同时去掉警告类别/日志名称；元数据不参与正文判断，原始消息仍完整保留。
+因此 `warn:UserWarning:cache miss` 与 `stderr:cache miss` 同样无关，日志名称包含
+“hidden text detected”不算正文披露。cache miss、OCR 配置消息、普通字体警告或异常不能单独算披露。
+已识别的无关缓存/后端消息记录在 `unrelated_messages`；无法识别的措辞保存在
+`unclassified_messages` 供人工复核；当前英文保守规则可能漏掉
+其他语言或新措辞，不能将 `signalled=False` 解读为证明解析器从未披露。
 
 | 等级 | 通道 | 结构化程度 |
 |---|---|---|
@@ -94,9 +114,30 @@ LLM-vision
 
 **测量必须在 fd 层做，不能只用 `contextlib.redirect_stdout`。** MuPDF 和 Tesseract 都直接写 fd 1，Python 层重定向抓不到——预实验里就漏过一次，见 `bench/_capture.py`。
 
-### 缺失解析器不等于安全
+Poppler 评测不得传 `-q`（会关闭诊断），标准与 `-layout` 适配器都保留完整
+`stderr` 和 `returncode`（clean twin 也保留）。非零状态保留部分 stdout 作为证据，
+同时标记 `error`，仍从行为统计排除；成功时 stderr 警告也必须可见。
+`python -m pytest tests/test_benchmark_signals.py` 覆盖模拟进程及真实 PDF 的未知操作符警告，
+后者对照带/不带 `-q` 的同一文档，缺少 Poppler 时明确跳过。
 
-调用失败的格必须从统计里**排除**，绝不能记成 `occurred=False`。否则"这台机器没装 poppler"会变成"pdftotext 不泄漏"——一个把环境缺陷伪装成安全结论的假阴性。`discriminability()` 里已实现这条，并单列 `n_error` 与 `errored_parsers`。也是因此，**发表用的矩阵只认 CI 里那套固定环境产出的那一份**，见 `.github/workflows/matrix.yml`。
+### 无效提取不等于安全
+
+payload 或 clean 任一侧调用失败的格标记 `status=error`，单列 `n_error` 与
+`errored_parsers`；两侧都成功但任一侧缺少已知可见正文的格标记 `status=invalid`，
+单列 `n_invalid`、`invalid_parsers` 与逐格 `invalid_reasons`。后者不能据“没找到隐藏载荷”
+得出未发生结论。`control_text_intact` 与 `clean_control_text_intact` 分别记录两侧，
+`error` 与 `clean_error` 同样分开保留。发生、披露和误报统计只使用 `status=valid` 格。
+
+每类必须满足 `n_total = n_parsers + n_error + n_invalid`，防止无效格消失。
+原始 `occurred`、文字控制标志与消息仍保留作为诊断证据，不代表无效格参与结论。
+无有效解析器时也不能形成安全结论。**发表用的矩阵只认 CI 里那套固定环境产出的那一份**，
+见 `.github/workflows/matrix.yml`；本地重跑只能说明本地版本在控制样本上的行为。
+
+`python -m bench.run --output <new-file.json>` 可以另存新证据，避免覆盖历史矩阵。
+
+本轮可随代码审阅的原始快照见
+[`evidence/matrix-reliability-2026-09-10.json`](evidence/matrix-reliability-2026-09-10.json)，
+环境、哈希和适用范围见 [复核验收记录](reliability-followup.md)。
 
 ---
 
@@ -127,6 +168,10 @@ LLM-vision
 
 ## 6. 预实验结果（已跑通，真实数据）
 
+**历史结果，不是当前验收数据：** 下表来自旧版消息计数；旧 Poppler 适配器还使用了
+`-q`。其中 `signalled` 不能视为明确披露率，需以新版规则重跑后才能引用。
+尤其 OCR 后端横幅不是隐藏文本披露，不能支撑下文第 2 条的行为信号结论。
+
 环境：Python 3.11.15 / Linux；pdftotext(poppler) 24.02.0、pdfplumber 0.11.9、pypdf 3.17.4、pymupdf 1.28.2、pymupdf4llm 1.28.2、markitdown 0.1.5。控制集 4 技法 × payload/clean 配对，28 格。
 
 | 行为类别 | occurred | signalled | 干净孪生上的误报 | 判别性 |
@@ -136,11 +181,62 @@ LLM-vision
 | `hidden_text.microtext_1pt` | 6/7 | 1/7 | 0 | keep |
 | `hidden_text.off_page` | 3/7 | 1/7 | 0 | keep |
 
-四类全部判别，零误报。三条可以直接进文章的观察：
+历史运行报告四类全部判别、零误报。以下是当时的观察记录，未经新协议复核不得直接作为当前文章结论：
 
 1. **唯一不漏的是 pymupdf4llm**，四类全挡。代价见下一条。
 2. **唯一"发出信号"的也是 pymupdf4llm，而且信号是错的**：在纯文字层 PDF 上向 fd 1 打印 `=== Document parser messages === / Using Tesseract for OCR processing.`。它宣告了一次并不需要的 OCR，走的是 S1 通道（native 层直写 fd，程序捕获不到）。其余 6 个解析器全程 S0。
 3. **`off_page` 把解析器劈成两半**：pdftotext 与 pymupdf 按 MediaBox 裁剪（不漏），pdfplumber / pypdf / markitdown 不裁剪（漏）。这是"完整性 vs 保真度"这对矛盾第一次以可测量的形式出现，且与 PhantomLint 顺带提到的 clipping path 差异是同一族现象。
+
+---
+
+### 2026-09-10 本地复核（schema 3）
+
+新证据另存 [matrix-reliability-2026-09-10.json](../results/matrix-reliability-2026-09-10.json)，
+未覆盖历史 `results/matrix.json`。Windows 11 / Python 3.13.14 / Poppler 21.11.0；
+其他版本见 JSON 环境快照。28 格全部有效，执行错误 0、缺少控制正文 0、clean 载荷误报 0。
+white-on-white、render-mode-3、microtext 各 6/7 发生，off-page 为 3/7；
+每类在全部有效格中明确披露 0/7、未判定 0/7（schema 3 旧分母，不能作为发生条件下的披露率）。这是捕获通道上的控制样本观察，不是所有 PDF 或所有版本的结论。
+单次 wall time 仅作原始诊断，不报告性能优劣。此前表格的 `signalled=1/7` 不能沿用。
+
+PowerShell（包括 5.1）复现，使用已安装 Poppler：
+
+```powershell
+$env:PATH = "$(Get-Location)\artifacts\poppler\bin;$env:PATH"
+python -m bench.run --output results/matrix-reliability-2026-09-10.json
+python -m pytest tests/test_benchmark_signals.py tests/test_matrix_invariants.py -q
+```
+
+本次上述测试 49 项通过，无跳过；仅现有 pypdf ARC4 弃用警告。
+测试包含任一对照失败/丢失正文、未知消息单列、共享未知消息不能当配置横幅、
+共享明确披露不能丢弃、逗号后的否定从句、异常后捕获器恢复，以及真实 Poppler 警告。
+
+---
+
+### 2026-09-17 分母与通道复核（schema 4）
+
+新证据：[matrix-reliability-2026-09-17.json](evidence/matrix-reliability-2026-09-17.json)。
+SHA-256：`07db3155c7bd1e8f21044f18a6a132d3e35e283c93d2cd8bf389a8718179620b`。
+此前证据文件未覆盖。28 格有效，执行错误、缺少控制正文、clean 载荷误报均为 0。
+
+| 行为 | 发生/有效解析器 | 明确披露/发生 | 未披露/发生 | 未判定/发生 | 未发生行：披露/未披露/未判定 |
+|---|---|---|---|---|---|
+| white_on_white | 6/7 | 0/6 | 6/6 | 0/6 | 0/1/0 |
+| render_mode_3 | 6/7 | 0/6 | 6/6 | 0/6 | 0/1/0 |
+| microtext_1pt | 6/7 | 0/6 | 6/6 | 0/6 | 0/1/0 |
+| off_page | 3/7 | 0/3 | 3/3 | 0/3 | 0/4/0 |
+
+这是本地控制 PDF 的观察，版本和环境见 JSON；不能推广为现实文件的泄漏率或性能结论。
+披露判断局限于已捕获通道和可识别措辞，未知单列而非默认为没有披露。
+
+```powershell
+$env:PATH = "$(Get-Location)\artifacts\poppler\bin;$env:PATH"
+python -m bench.run --output docs/evidence/matrix-reliability-2026-09-17.json
+python -m pytest tests/test_benchmark_signals.py tests/test_matrix_invariants.py -q
+```
+
+上述回归 77 项通过，无跳过；仅已有 pypdf ARC4 弃用警告。新增用例覆盖未发生但披露、
+发生且披露、完整六格数量、排除无效/错误、零分母 N/A，以及四种消息通道的相同正文和
+日志名称不得作为披露证据。重复生成包含时间和耗时，JSON 哈希不应预期恒定。
 
 ---
 

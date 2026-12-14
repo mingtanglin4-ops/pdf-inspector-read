@@ -1,4 +1,5 @@
 pytest>=7.0
+PyYAML>=6.0        # validates the dedicated CI integration gate configuration
 reportlab>=4.0      # builds the sample PDFs used by the tests
 pypdfium2>=4.0      # renderer under test
 pillow>=9.0         # pypdfium2 renders through PIL; not a transitive guarantee

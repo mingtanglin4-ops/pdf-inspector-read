@@ -2,3 +2,5 @@
 *.sh text eol=lf
 *.png binary
 *.pdf binary
+# Evidence snapshots are cited by SHA-256 in docs/: keep their exact bytes.
+docs/evidence/*.json -text whitespace=cr-at-eol

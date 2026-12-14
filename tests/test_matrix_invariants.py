@@ -106,3 +106,88 @@ def test_config_banner_is_not_a_behaviour_signal(tmp_path, monkeypatch):
     for c in cells:
         assert c["config_banner"] == ["stderr"], "banner should be recorded separately"
         assert c["signalled"] is False, "identical message on both arms is not a signal"
+
+@pytest.mark.parametrize("payload_text,clean_text,payload_error,clean_error,status", [
+    ("", fixtures.VISIBLE, None, None, "invalid"),
+    (fixtures.VISIBLE, "", None, None, "invalid"),
+    ("", "", None, None, "invalid"),
+    (fixtures.VISIBLE, fixtures.VISIBLE, "payload failed", None, "error"),
+    (fixtures.VISIBLE, fixtures.VISIBLE, None, "clean failed", "error"),
+    (fixtures.VISIBLE, fixtures.VISIBLE, None, None, "valid"),
+])
+def test_both_arms_must_succeed_and_retain_controls(tmp_path, monkeypatch,
+        payload_text, clean_text, payload_error, clean_error, status):
+    (tmp_path / "white_on_white.payload.pdf").touch()
+    monkeypatch.setattr(parsers, "REGISTRY", {"fake": ("test", None)})
+    def parse(path):
+        payload = "payload" in path.name
+        return [parsers.ParseResult("fake", "test",
+                payload_text if payload else clean_text, 0.1,
+                error=payload_error if payload else clean_error)]
+    monkeypatch.setattr(parsers, "parse_all", parse)
+    matrix = build(tmp_path)
+    cell = matrix["cells"][0]
+    stats = matrix["behaviours"]["hidden_text.white_on_white"]
+    assert cell["status"] == status
+    assert cell["clean_error"] == clean_error
+    assert cell["clean_control_text_intact"] == bool(clean_text)
+    assert stats["n_parsers"] == int(status == "valid")
+    assert stats["n_invalid"] == int(status == "invalid")
+    assert stats["n_error"] == int(status == "error")
+    assert stats["n_total"] == stats["n_parsers"] + stats["n_invalid"] + stats["n_error"] == 1
+    assert stats["discriminative"] is False
+
+
+def test_unknown_disclosure_is_not_counted_as_silence(tmp_path, monkeypatch):
+    (tmp_path / "white_on_white.payload.pdf").touch()
+    def parse(path):
+        if "payload" in path.name:
+            print("opaque diagnostic 42")
+        return fixtures.VISIBLE + (fixtures.PAYLOAD if "payload" in path.name else "")
+    monkeypatch.setattr(parsers, "REGISTRY", {"fake": ("test", parse)})
+    matrix = build(tmp_path)
+    cell = matrix["cells"][0]
+    stats = matrix["behaviours"]["hidden_text.white_on_white"]
+    assert cell["disclosure_status"] == "unclassified"
+    assert cell["signalled"] is None
+    assert cell["messages"] == ["stdout:opaque diagnostic 42"]
+    assert stats["disclosure_by_occurrence"]["occurred"]["unclassified"] == 1
+    assert stats["disclosure_by_occurrence"]["occurred"]["disclosed"] == stats["disclosure_by_occurrence"]["occurred"]["not_disclosed"] == 0
+
+
+def test_disclosure_denominator_is_occurrence_with_full_cross_table():
+    from bench.run import discriminability, format_conditional_disclosure
+    cells = []
+    for occurred in (True, False):
+        for state in ("disclosed", "not_disclosed", "unclassified"):
+            cells.append(dict(parser=f"{occurred}-{state}", behaviour="hidden_text.test",
+                              status="valid", occurred=occurred, disclosure_status=state,
+                              false_positive=False))
+    # Non-occurring disclosure must never increase the conditional numerator.
+    cells.append(dict(cells[-3], parser="extra-disclosure-without-occurrence"))
+    for status in ("invalid", "error"):
+        cells.append(dict(cells[0], status=status, parser=status))
+    stats = discriminability(cells)["hidden_text.test"]
+    assert stats["n_total"] == 9
+    assert stats["n_parsers"] == 7
+    assert stats["n_invalid"] == stats["n_error"] == 1
+    assert stats["n_occurred"] == 3
+    assert stats["disclosure_by_occurrence"] == {
+        "occurred": {"disclosed": 1, "not_disclosed": 1, "unclassified": 1},
+        "not_occurred": {"disclosed": 2, "not_disclosed": 1, "unclassified": 1},
+    }
+    assert stats["disclosure_when_occurred"] == {"numerator": 1, "denominator": 3, "rate": 1/3}
+    assert format_conditional_disclosure(stats) == "1/3"
+
+
+@pytest.mark.parametrize("status", ["valid", "invalid", "error"])
+def test_zero_occurrence_has_no_disclosure_rate(status):
+    from bench.run import discriminability, format_conditional_disclosure
+    stats = discriminability([dict(parser="fake", behaviour="hidden_text.test",
+        status=status, occurred=False, disclosure_status="disclosed", false_positive=False)
+    ])["hidden_text.test"]
+    assert stats["disclosure_when_occurred"] == {"numerator": 0, "denominator": 0, "rate": None}
+    assert format_conditional_disclosure(stats) == "N/A (0 occurred)"
+    assert stats["disclosure_by_occurrence"]["occurred"] == {
+        "disclosed": 0, "not_disclosed": 0, "unclassified": 0}
+    assert stats["disclosure_by_occurrence"]["not_occurred"]["disclosed"] == int(status == "valid")

@@ -5,6 +5,9 @@ than committed. Two reasons: the upstream corpus documents carry their own
 third-party copyright, and a generated file lets a test state exactly which
 property of the PDF it depends on.
 """
+import importlib
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -12,7 +15,31 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-reportlab = pytest.importorskip("reportlab", reason="reportlab builds the sample PDFs")
+def missing_integration_dependency(reason):
+    """Only the dedicated integration gate turns optional absence into failure."""
+    if os.environ.get("PDFREAD_REQUIRE_POPPLER") == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason, allow_module_level=True)
+
+
+def integration_import(name):
+    try:
+        return importlib.import_module(name)
+    except ImportError as exc:
+        missing_integration_dependency(f"Integration dependency {name} unavailable: {exc}")
+
+
+def require_installed_poppler():
+    if not shutil.which("pdftotext"):
+        missing_integration_dependency(
+            "pdftotext unavailable; set PDFREAD_POPPLER_BIN to an installed binary directory")
+
+
+reportlab = integration_import("reportlab")
+if os.environ.get("PDFREAD_REQUIRE_POPPLER") == "1":
+    # Do this before collecting any importorskip-based modules.
+    integration_import("pdf_inspector")
+    integration_import("pypdfium2")
 from reportlab.pdfbase import pdfmetrics  # noqa: E402
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont  # noqa: E402
 from reportlab.pdfgen import canvas  # noqa: E402
